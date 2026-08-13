@@ -1,0 +1,46 @@
+services:
+  pubsub:
+    image: google/cloud-sdk:latest
+    entrypoint: ["/bin/sh", "-c"]
+    command: ["gcloud beta emulators pubsub start --host-port=0.0.0.0:8085"]
+    ports:
+      - "8085:8085"
+
+  setup:
+    build: .
+    environment:
+      PUBSUB_EMULATOR_HOST: pubsub:8085
+      PUBSUB_PROJECT_ID: local-project
+    command:
+      ["scripts/setup_pubsub.py", "--project", "local-project", "--topic", "sensors", "--subscription", "sensors-sub"]
+    depends_on:
+      - pubsub
+
+  simulator:
+    build: .
+    environment:
+      PUBSUB_EMULATOR_HOST: pubsub:8085
+      PUBSUB_PROJECT_ID: local-project
+    command:
+      ["scripts/simulator.py", "--project", "local-project",
+       "--topic", "projects/local-project/topics/sensors",
+       "--records", "2000", "--rate", "50", "--anomaly_ratio", "0.02", "--invalid_ratio", "0.005"]
+    depends_on:
+      - setup
+
+  pipeline:
+    build: .
+    environment:
+      PUBSUB_EMULATOR_HOST: pubsub:8085
+      PUBSUB_PROJECT_ID: local-project
+    volumes:
+      - ./data:/app/data
+    command:
+      ["-m", "beam.pipeline", "--mode=cloud", "--project", "local-project",
+       "--runner=DirectRunner", "--streaming",
+       "--input_subscription=projects/local-project/subscriptions/sensors-sub",
+       "--sink=file", "--output_file=/app/data/out.jsonl",
+       "--dlq_mode=file", "--dlq_file=/app/data/dlq.jsonl",
+       "--mean=25", "--std=5"]
+    depends_on:
+      - setup
